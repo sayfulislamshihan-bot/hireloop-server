@@ -77,6 +77,70 @@ const verifyAdmin = (req, res, next) => {
   next();
 };
 
+
+//
+const recruiterPlanLimits = {
+  recruiter_free: 3,
+  recruiter_growth: 10,
+  recruiter_enterprise: 50,
+};
+
+const getRecruiterPostingInfo = async (user) => {
+  const recruiterId = String(user._id);
+  const company = await companyCollection.findOne({ recruiterId });
+  if (!company) return { company: null };
+
+  const planId = user.plan || 'recruiter_free';
+  const plan = await planCollection.findOne({ id: planId });
+  const configuredLimit = plan?.maxActiveJobPosts ?? plan?.maxActiveJobPostings ?? plan?.maxActiveJobs ?? plan?.maxJobPosts;
+  const limit = configuredLimit !== undefined && configuredLimit !== null && Number.isFinite(Number(configuredLimit))
+    ? Number(configuredLimit)
+    : recruiterPlanLimits[planId];
+  const activeJobs = await jobCollection.countDocuments({
+    companyId: String(company._id),
+    status: 'active',
+  });
+
+  return {
+    company,
+    planId,
+    planName: plan?.name || planId.replace('recruiter_', '').replace(/^./, (letter) => letter.toUpperCase()),
+    limit,
+    activeJobs,
+  };
+};
+
+const createRecruiterJobHandler = async (req, res) => {
+  const info = await getRecruiterPostingInfo(req.user);
+  if (!info.company) {
+    return res.status(404).send({ message: 'Recruiter company not found' });
+  }
+  if (String(req.body.companyId) !== String(info.company._id)) {
+    return res.status(403).send({ message: 'You can only post jobs for your own company' });
+  }
+  if (!Number.isFinite(info.limit)) {
+    return res.status(500).send({ message: 'Posting limit is not configured for this plan' });
+  }
+  if (info.activeJobs >= info.limit) {
+    return res.status(403).send({
+      limitReached: true,
+      activeJobs: info.activeJobs,
+      limit: info.limit,
+      planName: info.planName,
+      message: 'Active job posting limit reached',
+    });
+  }
+
+  const newJob = {
+    ...req.body,
+    companyId: String(info.company._id),
+    companyName: info.company.name,
+    createdAt: new Date(),
+  };
+  const result = await jobCollection.insertOne(newJob);
+  res.send({ ...result, activeJobs: info.activeJobs + 1, limit: info.limit, planName: info.planName });
+};
+
 // ---------- routes ----------
 app.get('/', (req, res) => {
   res.send('This is the hireloop server.');
@@ -105,11 +169,25 @@ app.get('/api/jobs/:id', async (req, res) => {
   res.send(result);
 });
 
-app.post('/api/jobs', async (req, res) => {
-  const newJob = { ...req.body, createdAt: new Date() };
-  const result = await jobCollection.insertOne(newJob);
-  res.send(result);
+
+
+app.post('/api/jobs', verifyToken, verifyRecruiter, createRecruiterJobHandler);
+
+// Recruiter active job posting quota. Kept separate from seeker application routes.
+app.get('/api/recruiter/job-posting-quota', verifyToken, verifyRecruiter, async (req, res) => {
+  const info = await getRecruiterPostingInfo(req.user);
+  if (!info.company) return res.status(404).send({ message: 'Recruiter company not found' });
+  if (!Number.isFinite(info.limit)) return res.status(500).send({ message: 'Posting limit is not configured for this plan' });
+  res.send({
+    planId: info.planId,
+    planName: info.planName,
+    activeJobs: info.activeJobs,
+    limit: info.limit,
+    hasReachedLimit: info.activeJobs >= info.limit,
+  });
 });
+
+app.post('/api/recruiter/jobs', verifyToken, verifyRecruiter, createRecruiterJobHandler);
 
 // applications
 app.get('/api/applications', verifyToken, verifySeeker, async (req, res) => {
