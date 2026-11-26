@@ -268,6 +268,11 @@ app.post('/api/subscriptions', async (req, res) => {
   res.send(updateResult);
 });
 
+app.get('/api/subscriptions', async (req, res) => {
+  const result = await subscriptionCollection.find().toArray();
+  res.send(result);
+});
+
 // ---------- error handler (so failures return JSON instead of crashing) ----------
 app.use((err, req, res, next) => {
   console.error(err);
