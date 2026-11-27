@@ -204,6 +204,11 @@ app.get('/api/applications', verifyToken, verifySeeker, async (req, res) => {
   res.send(result);
 });
 
+app.get('/api/admin/applications', verifyToken, verifyAdmin, async (req, res) => {
+  const result = await applicationsCollection.find({}).toArray();
+  res.send(result);
+});
+
 app.post('/api/applications', async (req, res) => {
   const newApplication = { ...req.body, createdAt: new Date() };
   const result = await applicationsCollection.insertOne(newApplication);
